@@ -8,6 +8,7 @@ import type {
 } from "../types.js";
 import {
   cloneReplayValue,
+  getInterceptedOrFailClosed,
   getRecordedStreamChunks,
   replayAsyncChunks,
 } from "./stream-utils.js";
@@ -352,16 +353,30 @@ export function wrapGoogleGenAI<T extends GoogleGenAIClientLike>(
         };
       }
 
-      const value = Reflect.get(targetObj, prop, receiver);
-      return typeof value === "function" ? value.bind(targetObj) : value;
+      return getInterceptedOrFailClosed(
+        targetObj,
+        prop,
+        receiver,
+        vcr.mode,
+        "wrapGoogleGenAI",
+        "models",
+        "models.generateContent() or models.generateContentStream()"
+      );
     },
   });
 
   return new Proxy(client, {
     get(targetObj, prop, receiver) {
       if (prop === "models") return wrappedModels;
-      const value = Reflect.get(targetObj, prop, receiver);
-      return typeof value === "function" ? value.bind(targetObj) : value;
+      return getInterceptedOrFailClosed(
+        targetObj,
+        prop,
+        receiver,
+        vcr.mode,
+        "wrapGoogleGenAI",
+        "client",
+        "models.generateContent() or models.generateContentStream()"
+      );
     },
   });
 }

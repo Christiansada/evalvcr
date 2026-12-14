@@ -9,9 +9,11 @@ import type {
 import {
   cloneReplayValue,
   collectAsyncChunks,
+  getInterceptedOrFailClosed,
   getRecordedStreamChunks,
   isAsyncIterable,
   parseToolArgsJson,
+  rejectUninterceptedMethod,
   replayAsyncChunks,
 } from "./stream-utils.js";
 
@@ -339,18 +341,21 @@ function extractResponsesOutput(res: Record<string, unknown>): {
 
 function rejectUninterceptedOpenAIMethod(
   vcr: VCRController,
-  namespace: "chat.completions" | "responses",
+  namespace: string,
   method: string
 ): () => never {
   const hint =
     method === "stream"
       ? `${namespace}.create({ stream: true })`
-      : `${namespace}.create()`;
-  return () => {
-    throw new Error(
-      `evalvcr wrapOpenAI: ${namespace}.${method} is not intercepted in ${vcr.mode} mode. Use ${hint} instead.`
-    );
-  };
+      : namespace === "chat.completions" || namespace === "responses"
+        ? `${namespace}.create()`
+        : "chat.completions.create() or responses.create()";
+  return rejectUninterceptedMethod(
+    "wrapOpenAI",
+    vcr.mode,
+    `${namespace}.${method}`,
+    hint
+  );
 }
 
 export function wrapOpenAI<T extends OpenAIClientLike>(
@@ -438,8 +443,15 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
               String(compProp)
             );
           }
-          const val = Reflect.get(compTarget, compProp, compReceiver);
-          return typeof val === "function" ? val.bind(compTarget) : val;
+          return getInterceptedOrFailClosed(
+            compTarget,
+            compProp,
+            compReceiver,
+            vcr.mode,
+            "wrapOpenAI",
+            "chat.completions",
+            "chat.completions.create()"
+          );
         },
       })
     : undefined;
@@ -450,8 +462,15 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
           if (chatProp === "completions" && wrappedCompletions) {
             return wrappedCompletions;
           }
-          const val = Reflect.get(chatTarget, chatProp, chatReceiver);
-          return typeof val === "function" ? val.bind(chatTarget) : val;
+          return getInterceptedOrFailClosed(
+            chatTarget,
+            chatProp,
+            chatReceiver,
+            vcr.mode,
+            "wrapOpenAI",
+            "chat",
+            "chat.completions.create() or responses.create()"
+          );
         },
       })
     : undefined;
@@ -531,8 +550,15 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
           ) {
             return rejectUninterceptedOpenAIMethod(vcr, "responses", String(respProp));
           }
-          const val = Reflect.get(respTarget, respProp, respReceiver);
-          return typeof val === "function" ? val.bind(respTarget) : val;
+          return getInterceptedOrFailClosed(
+            respTarget,
+            respProp,
+            respReceiver,
+            vcr.mode,
+            "wrapOpenAI",
+            "responses",
+            "responses.create()"
+          );
         },
       })
     : undefined;
@@ -541,8 +567,15 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
     get(targetObj, prop, receiver) {
       if (prop === "chat" && wrappedChat) return wrappedChat;
       if (prop === "responses" && wrappedResponses) return wrappedResponses;
-      const value = Reflect.get(targetObj, prop, receiver);
-      return typeof value === "function" ? value.bind(targetObj) : value;
+      return getInterceptedOrFailClosed(
+        targetObj,
+        prop,
+        receiver,
+        vcr.mode,
+        "wrapOpenAI",
+        "client",
+        "chat.completions.create() or responses.create()"
+      );
     },
   });
 }

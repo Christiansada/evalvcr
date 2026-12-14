@@ -74,3 +74,74 @@ export function parseToolArgsJson(rawArgs: unknown): unknown {
     return rawArgs;
   }
 }
+
+export function rejectUninterceptedMethod(
+  wrapperName: string,
+  mode: string,
+  path: string,
+  hint?: string
+): () => never {
+  const suffix = hint ? ` Use ${hint} instead.` : "";
+  return () => {
+    throw new Error(
+      `evalvcr ${wrapperName}: ${path} is not intercepted in ${mode} mode.${suffix}`
+    );
+  };
+}
+
+const PASSTHROUGH_PROXY_PROPS = new Set([
+  "then",
+  "toJSON",
+  "constructor",
+  "prototype",
+  "valueOf",
+]);
+
+export function wrapUninterceptedNamespace<T extends object>(
+  target: T,
+  mode: string,
+  wrapperName: string,
+  namespace: string,
+  hint?: string
+): T {
+  if (mode !== "replay" && mode !== "strict") {
+    return target;
+  }
+  return new Proxy(target, {
+    get(obj, prop, receiver) {
+      return getInterceptedOrFailClosed(obj, prop, receiver, mode, wrapperName, namespace, hint);
+    },
+  });
+}
+
+export function getInterceptedOrFailClosed(
+  targetObj: object,
+  prop: string | symbol,
+  receiver: unknown,
+  mode: string,
+  wrapperName: string,
+  namespace: string,
+  hint?: string
+): unknown {
+  const value = Reflect.get(targetObj, prop, receiver);
+  if (
+    (mode === "replay" || mode === "strict") &&
+    typeof prop === "string" &&
+    !PASSTHROUGH_PROXY_PROPS.has(prop)
+  ) {
+    const memberPath = namespace ? `${namespace}.${prop}` : prop;
+    if (typeof value === "function") {
+      return rejectUninterceptedMethod(wrapperName, mode, memberPath, hint);
+    }
+    if (value && typeof value === "object") {
+      return wrapUninterceptedNamespace(
+        value as object,
+        mode,
+        wrapperName,
+        memberPath,
+        hint
+      );
+    }
+  }
+  return typeof value === "function" ? value.bind(targetObj) : value;
+}

@@ -93,6 +93,27 @@ def _make_cassette(
 
 
 class TestDiffEngineAndCLI(unittest.TestCase):
+    def test_tools_list_schema_summary(self) -> None:
+        def cassette(tools: list[dict[str, Any]], method: str = "tools/list") -> dict[str, Any]:
+            interaction = _make_interaction(
+                0, kind="mcp.http", provider="mcp-demo",
+                request={"target": method, "mcp": {
+                    "method": method, "jsonrpc": "2.0", "transport": "streamable-http",
+                }},
+                response={"mcp": {"jsonrpc": "2.0", "result": {"tools": tools}}},
+            )
+            return _make_cassette("demo", [interaction])
+
+        before = cassette([{"name": "old"}, {"name": "edit", "inputSchema": {"type": "object"}}])
+        after = cassette([{"name": "edit", "inputSchema": {"type": "string"}}, {"name": "new"}])
+        report = diff_cassettes(before, after)
+        for fmt in ("pretty", "markdown"):
+            self.assertIn("Tools added: new; removed: old; inputSchema changed: edit",
+                          format_cassette_diff(report, fmt))
+        for other in (cassette([], "tools/call"), cassette([{"name": "x"}, {"name": "x"}])):
+            self.assertNotIn("toolSummary", diff_cassettes(before, other)["entries"][0])
+        self.assertNotIn("toolSummary", diff_cassettes(before, after, ignore_response=True)["entries"][0])
+
     def test_clean_match_ignores_key_order_negative_zero_and_mcp_id(self) -> None:
         base_ix = _make_interaction(
             0,

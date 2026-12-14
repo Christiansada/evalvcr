@@ -17,9 +17,10 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from evalvcr._version import __version__
+from evalvcr.normalizers import RequestNormalizer, apply_request_normalizers
 from evalvcr.scrub import scrub_value, scrub_value_detailed
 
 VALID_INTERACTION_KINDS: frozenset[str] = frozenset(
@@ -257,17 +258,15 @@ def canonical_json(value: Any) -> str:
     return _encode_canonical(_normalize_canonical(value))
 
 
-def build_fingerprint_envelope(
+def _envelope_from_scrubbed(
     kind: str,
     provider: str,
-    request: dict[str, Any],
+    scrubbed_req: dict[str, Any],
 ) -> dict[str, Any]:
-    scrubbed_req = scrub_value(request)
     method_val = scrubbed_req.get("method")
     body_val = scrubbed_req.get("body")
     mcp_val = scrubbed_req.get("mcp")
     sdk_val = scrubbed_req.get("sdk")
-
     return {
         "kind": kind,
         "provider": provider,
@@ -298,6 +297,14 @@ def build_fingerprint_envelope(
     }
 
 
+def build_fingerprint_envelope(
+    kind: str,
+    provider: str,
+    request: dict[str, Any],
+) -> dict[str, Any]:
+    return _envelope_from_scrubbed(kind, provider, scrub_value(request))
+
+
 def compute_fingerprint(
     kind: str,
     provider: str,
@@ -314,38 +321,7 @@ def fingerprint_from_scrubbed(
     scrubbed_request: dict[str, Any],
 ) -> str:
     """SHA-256 of an already-scrubbed request. Must match ``compute_fingerprint``."""
-    method_val = scrubbed_request.get("method")
-    body_val = scrubbed_request.get("body")
-    mcp_val = scrubbed_request.get("mcp")
-    sdk_val = scrubbed_request.get("sdk")
-    envelope = {
-        "kind": kind,
-        "provider": provider,
-        "method": method_val if method_val is not None else "",
-        "target": scrubbed_request["target"],
-        "body": body_val if body_val is not None else None,
-        "mcp": (
-            {
-                "jsonrpc": "2.0",
-                "method": mcp_val["method"],
-                "params": mcp_val["params"] if mcp_val.get("params") is not None else None,
-                "transport": mcp_val["transport"],
-            }
-            if mcp_val is not None
-            else None
-        ),
-        "sdk": (
-            {
-                "adapter": sdk_val["adapter"],
-                "model": sdk_val["model"] if sdk_val.get("model") is not None else None,
-                "operation": (
-                    sdk_val["operation"] if sdk_val.get("operation") is not None else None
-                ),
-            }
-            if sdk_val is not None
-            else None
-        ),
-    }
+    envelope = _envelope_from_scrubbed(kind, provider, scrubbed_request)
     return hashlib.sha256(canonical_json(envelope).encode("utf-8")).hexdigest()
 
 
@@ -664,6 +640,7 @@ class CassetteVCR:
         scrub: bool = True,
         allow_fallback_match: bool = False,
         save_on_error: bool = False,
+        request_normalizers: Sequence[RequestNormalizer] | None = None,
         sdk_version: str = __version__,
         metadata: dict[str, Any] | None = None,
     ) -> None:
@@ -674,6 +651,9 @@ class CassetteVCR:
         self.scrub_enabled = scrub
         self.allow_fallback_match = allow_fallback_match
         self.save_on_error = save_on_error
+        self._request_normalizers: tuple[RequestNormalizer, ...] = tuple(
+            request_normalizers or ()
+        )
         self.sdk_version = sdk_version
         self.metadata = metadata
 
@@ -744,6 +724,44 @@ class CassetteVCR:
             return True
         return False
 
+    def _normalize_request_for_matching(
+        self,
+        kind: str,
+        provider: str,
+        request: dict[str, Any],
+    ) -> dict[str, Any]:
+        if not self._request_normalizers:
+            return request
+        normalized = apply_request_normalizers(
+            request,
+            self._request_normalizers,
+            {"kind": kind, "provider": provider},
+        )
+        return scrub_value(normalized) if self.scrub_enabled else normalized
+
+    def _recorded_comparison(
+        self,
+        recorded_item: dict[str, Any],
+    ) -> tuple[dict[str, Any], str]:
+        if not self._request_normalizers:
+            return recorded_item["request"], recorded_item["fingerprint"]
+        base_req = (
+            scrub_value(recorded_item["request"])
+            if self.scrub_enabled
+            else recorded_item["request"]
+        )
+        normalized = self._normalize_request_for_matching(
+            recorded_item["kind"],
+            recorded_item["provider"],
+            base_req,
+        )
+        fp = fingerprint_from_scrubbed(
+            recorded_item["kind"],
+            recorded_item["provider"],
+            normalized,
+        )
+        return normalized, fp
+
     def _prepare_interaction_request(
         self,
         kind: str,
@@ -752,6 +770,7 @@ class CassetteVCR:
     ) -> tuple[Any, str]:
         if self.scrub_enabled:
             scrubbed_req: Any = scrub_value_detailed(request, "request")
+            base_req = scrubbed_req.value
         else:
             try:
                 snap = json.loads(json.dumps(request))
@@ -761,10 +780,19 @@ class CassetteVCR:
                 except Exception:
                     snap = request
             scrubbed_req = snap
-        if self.scrub_enabled and hasattr(scrubbed_req, "value"):
+            base_req = snap
+        effective_req = self._normalize_request_for_matching(kind, provider, base_req)
+        if self._request_normalizers:
+            fingerprint = fingerprint_from_scrubbed(kind, provider, effective_req)
+        elif self.scrub_enabled and hasattr(scrubbed_req, "value"):
             fingerprint = fingerprint_from_scrubbed(kind, provider, scrubbed_req.value)
         else:
             fingerprint = compute_fingerprint(kind, provider, request)
+        if self._request_normalizers:
+            if hasattr(scrubbed_req, "value"):
+                scrubbed_req.value = effective_req
+            else:
+                scrubbed_req = effective_req
         return scrubbed_req, fingerprint
 
     def _record_interaction(
@@ -851,10 +879,8 @@ class CassetteVCR:
         for idx, item in enumerate(self._recorded):
             if idx in self._consumed_indices:
                 continue
-            item_target = ""
-            req = item.get("request")
-            if isinstance(req, dict):
-                item_target = str(req.get("target", ""))
+            comp_req, _comp_fp = self._recorded_comparison(item)
+            item_target = str(comp_req.get("target", "")) if isinstance(comp_req, dict) else ""
             if item.get("kind") == kind and item.get("provider") == provider and item_target == target:
                 rank = 0
             elif item.get("kind") == kind and item.get("provider") == provider:
@@ -879,22 +905,40 @@ class CassetteVCR:
         fingerprint: str,
     ) -> None:
         target = self._scrubbed_target(request, scrubbed_req)
+        effective_req = (
+            scrubbed_req.value
+            if hasattr(scrubbed_req, "value")
+            else (scrubbed_req if isinstance(scrubbed_req, dict) else request)
+        )
         diffs: list[dict[str, Any]] = []
         closest = self._closest_unconsumed(kind, provider, target)
         if closest is not None:
             _idx, recorded_item = closest
-            expected_env = build_fingerprint_envelope(
-                recorded_item["kind"],
-                recorded_item["provider"],
-                recorded_item["request"],
+            comp_req, comp_fp = self._recorded_comparison(recorded_item)
+            expected_env = (
+                _envelope_from_scrubbed(
+                    recorded_item["kind"],
+                    recorded_item["provider"],
+                    comp_req,
+                )
+                if self._request_normalizers
+                else build_fingerprint_envelope(
+                    recorded_item["kind"],
+                    recorded_item["provider"],
+                    comp_req,
+                )
             )
-            actual_env = build_fingerprint_envelope(kind, provider, request)
+            actual_env = (
+                _envelope_from_scrubbed(kind, provider, effective_req)
+                if self._request_normalizers
+                else build_fingerprint_envelope(kind, provider, effective_req)
+            )
             diffs = diff_values(expected_env, actual_env)
             if not diffs:
                 diffs.append(
                     {
                         "path": "fingerprint",
-                        "expected": recorded_item.get("fingerprint"),
+                        "expected": comp_fp,
                         "actual": fingerprint,
                     }
                 )
@@ -915,6 +959,11 @@ class CassetteVCR:
         scrubbed_req: Any,
         fingerprint: str,
     ) -> dict[str, Any]:
+        effective_req = (
+            scrubbed_req.value
+            if hasattr(scrubbed_req, "value")
+            else (scrubbed_req if isinstance(scrubbed_req, dict) else request)
+        )
         if not self._file_existed_on_load:
             raise CassetteMissError(
                 cassette_name=self.name,
@@ -939,7 +988,13 @@ class CassetteVCR:
                         {
                             "path": f"interactions[{seq}]",
                             "expected": None,
-                            "actual": build_fingerprint_envelope(kind, provider, request),
+                            "actual": (
+                                _envelope_from_scrubbed(kind, provider, effective_req)
+                                if self._request_normalizers
+                                else build_fingerprint_envelope(
+                                    kind, provider, effective_req
+                                )
+                            ),
                         }
                     ],
                     message=(
@@ -950,20 +1005,33 @@ class CassetteVCR:
 
             recorded_item = self._recorded[seq]
             self._consumed_indices.add(seq)
+            expected_req, expected_fp = self._recorded_comparison(recorded_item)
 
-            if recorded_item["fingerprint"] != fingerprint:
-                expected_env = build_fingerprint_envelope(
-                    recorded_item["kind"],
-                    recorded_item["provider"],
-                    recorded_item["request"],
+            if expected_fp != fingerprint:
+                expected_env = (
+                    _envelope_from_scrubbed(
+                        recorded_item["kind"],
+                        recorded_item["provider"],
+                        expected_req,
+                    )
+                    if self._request_normalizers
+                    else build_fingerprint_envelope(
+                        recorded_item["kind"],
+                        recorded_item["provider"],
+                        expected_req,
+                    )
                 )
-                actual_env = build_fingerprint_envelope(kind, provider, request)
+                actual_env = (
+                    _envelope_from_scrubbed(kind, provider, effective_req)
+                    if self._request_normalizers
+                    else build_fingerprint_envelope(kind, provider, request)
+                )
                 diffs = diff_values(expected_env, actual_env)
                 if not diffs:
                     diffs.append(
                         {
                             "path": "fingerprint",
-                            "expected": recorded_item["fingerprint"],
+                            "expected": expected_fp,
                             "actual": fingerprint,
                         }
                     )
@@ -978,20 +1046,20 @@ class CassetteVCR:
         # replay or auto (when cassette existed on disk): FIFO unconsumed match
         matched_index = -1
         for idx, item in enumerate(self._recorded):
-            if idx not in self._consumed_indices and item["fingerprint"] == fingerprint:
-                matched_index = idx
-                break
-
-        if matched_index == -1 and self.allow_fallback_match:
-            scrubbed_target = scrub_value(request["target"])
-            for idx, item in enumerate(self._recorded):
-                if (
-                    idx not in self._consumed_indices
-                    and item["kind"] == kind
-                    and item["request"]["target"] == scrubbed_target
-                ):
+            if idx not in self._consumed_indices:
+                _comp_req, comp_fp = self._recorded_comparison(item)
+                if comp_fp == fingerprint:
                     matched_index = idx
                     break
+
+        if matched_index == -1 and self.allow_fallback_match:
+            scrubbed_target = scrub_value(effective_req["target"])
+            for idx, item in enumerate(self._recorded):
+                if idx not in self._consumed_indices and item["kind"] == kind:
+                    comp_req, _comp_fp = self._recorded_comparison(item)
+                    if comp_req["target"] == scrubbed_target:
+                        matched_index = idx
+                        break
 
         if matched_index == -1:
             self._raise_replay_miss(kind, provider, request, scrubbed_req, fingerprint)

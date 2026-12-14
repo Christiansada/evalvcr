@@ -101,6 +101,14 @@ function toolSchemas(interaction: CassetteInteractionV1): Map<string, string> | 
   return schemas;
 }
 
+function displayToolName(name: string): string {
+  // JSON escapes C0 controls. Also escape C1 controls and Unicode line separators.
+  return JSON.stringify(name).slice(1, -1).replace(
+    /[\u007f-\u009f\u2028\u2029]/gu,
+    char => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0")
+  );
+}
+
 function summarizeTools(before: CassetteInteractionV1, after: CassetteInteractionV1): string | undefined {
   const left = toolSchemas(before);
   const right = toolSchemas(after);
@@ -116,7 +124,7 @@ function summarizeTools(before: CassetteInteractionV1, after: CassetteInteractio
     return a < b ? -1 : 1;
   };
   const changes = groups.filter(([, names]) => names.length)
-    .map(([label, names]) => label + ": " + names.sort(compareNames).join(", "));
+    .map(([label, names]) => label + ": " + names.sort(compareNames).map(displayToolName).join(", "));
   if (changes.length) return "Tools " + changes.join("; ");
 }
 

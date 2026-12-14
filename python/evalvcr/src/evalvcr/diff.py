@@ -39,6 +39,14 @@ def _tool_schemas(interaction: dict[str, Any]) -> dict[str, str] | None:
     return schemas
 
 
+def _display_tool_name(name: str) -> str:
+    text = json.dumps(name, ensure_ascii=False)[1:-1]
+    return "".join(
+        f"\\u{ord(char):04x}" if 0x7F <= ord(char) <= 0x9F or char in "\u2028\u2029" else char
+        for char in text
+    )
+
+
 def _summarize_tools(before: dict[str, Any], after: dict[str, Any]) -> str | None:
     left, right = _tool_schemas(before), _tool_schemas(after)
     if left is None or right is None:
@@ -48,7 +56,11 @@ def _summarize_tools(before: dict[str, Any], after: dict[str, Any]) -> str | Non
         ("removed", left.keys() - right.keys()),
         ("inputSchema changed", {name for name in left.keys() & right.keys() if left[name] != right[name]}),
     ]
-    changes = [label + ": " + ", ".join(sorted(names)) for label, names in groups if names]
+    changes = []
+    for label, names in groups:
+        if names:
+            ordered = sorted(names, key=lambda name: name.encode("utf-16-be"))
+            changes.append(label + ": " + ", ".join(map(_display_tool_name, ordered)))
     return "Tools " + "; ".join(changes) if changes else None
 
 

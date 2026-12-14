@@ -393,11 +393,15 @@ it.each(["mcp.stdio", "mcp.http"] as const)("summarizes %s tools/list changes ac
   const base = cassette([{ name: "old" }, { name: "edit", inputSchema: { type: "object" } },
     { name: "stable", inputSchema: { type: "object", properties: {} } }]);
   const actual = cassette([{ name: "stable", inputSchema: { properties: {}, type: "object" } },
-    { name: "new" }, { name: "Zebra" }, { name: "edit", inputSchema: { type: "string" } }]);
+    { name: "new" }, { name: "Zebra" }, { name: "\ue000" }, { name: "\u{10000}" },
+    { name: "safe\nline\u001b\u0085" }, { name: "edit", inputSchema: { type: "string" } }]);
   const report = diffCassettes(base, actual);
   for (const fmt of ["pretty", "markdown"] as const) {
-    expect(formatCassetteDiff(report, fmt)).toContain("Tools added: Zebra, new; removed: old; inputSchema changed: edit");
+    const output = formatCassetteDiff(report, fmt);
+    expect(output).not.toContain("safe\nline");
+    expect(output).toContain("\u{10000}, \ue000; removed: old; inputSchema changed: edit");
   }
+  expect(report.entries[0]?.toolSummary).toContain("safe\\nline\\u001b\\u0085");
   expect(diffCassettes(base, actual, { ignoreResponse: true }).hasDrift).toBe(false);
   const py = findPython();
   if (py) {

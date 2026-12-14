@@ -110,6 +110,12 @@ class TestDiffEngineAndCLI(unittest.TestCase):
         for fmt in ("pretty", "markdown"):
             self.assertIn("Tools added: new; removed: old; inputSchema changed: edit",
                           format_cassette_diff(report, fmt))
+        unusual = cassette([{"name": "\ue000"}, {"name": "\U00010000"}, {"name": "safe\nline\x1b\x85"}])
+        report = diff_cassettes(cassette([]), unusual)
+        self.assertEqual(report["entries"][0]["toolSummary"],
+                         "Tools added: safe\\nline\\u001b\\u0085, \U00010000, \ue000")
+        for fmt in ("pretty", "markdown"):
+            self.assertNotIn("safe\nline", format_cassette_diff(report, fmt))
         for other in (cassette([], "tools/call"), cassette([{"name": "x"}, {"name": "x"}])):
             self.assertNotIn("toolSummary", diff_cassettes(before, other)["entries"][0])
         self.assertNotIn("toolSummary", diff_cassettes(before, after, ignore_response=True)["entries"][0])

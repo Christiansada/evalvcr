@@ -393,10 +393,10 @@ it.each(["mcp.stdio", "mcp.http"] as const)("summarizes %s tools/list changes ac
   const base = cassette([{ name: "old" }, { name: "edit", inputSchema: { type: "object" } },
     { name: "stable", inputSchema: { type: "object", properties: {} } }]);
   const actual = cassette([{ name: "stable", inputSchema: { properties: {}, type: "object" } },
-    { name: "new" }, { name: "edit", inputSchema: { type: "string" } }]);
+    { name: "new" }, { name: "Zebra" }, { name: "edit", inputSchema: { type: "string" } }]);
   const report = diffCassettes(base, actual);
   for (const fmt of ["pretty", "markdown"] as const) {
-    expect(formatCassetteDiff(report, fmt)).toContain("Tools added: new; removed: old; inputSchema changed: edit");
+    expect(formatCassetteDiff(report, fmt)).toContain("Tools added: Zebra, new; removed: old; inputSchema changed: edit");
   }
   expect(diffCassettes(base, actual, { ignoreResponse: true }).hasDrift).toBe(false);
   const py = findPython();

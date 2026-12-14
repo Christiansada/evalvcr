@@ -110,8 +110,13 @@ function summarizeTools(before: CassetteInteractionV1, after: CassetteInteractio
     ["removed", [...left.keys()].filter(name => !right.has(name))],
     ["inputSchema changed", [...left.keys()].filter(name => right.has(name) && left.get(name) !== right.get(name))],
   ];
+  // Use the same ordinal order as Python for MCP names, independent of host locale.
+  const compareNames = (a: string, b: string) => {
+    if (a === b) return 0;
+    return a < b ? -1 : 1;
+  };
   const changes = groups.filter(([, names]) => names.length)
-    .map(([label, names]) => label + ": " + names.sort().join(", "));
+    .map(([label, names]) => label + ": " + names.sort(compareNames).join(", "));
   if (changes.length) return "Tools " + changes.join("; ");
 }
 

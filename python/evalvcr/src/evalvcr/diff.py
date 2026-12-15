@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from evalvcr.cassette import build_fingerprint_envelope, diff_values
+from evalvcr.cassette import build_fingerprint_envelope, canonical_json, diff_values
 from evalvcr.scrub import scrub_text, scrub_value
 
 
@@ -19,6 +19,49 @@ def _build_comparable_response(response: dict[str, Any]) -> dict[str, Any]:
         return scrubbed
     mcp_rest = {k: v for k, v in mcp_obj.items() if k != "id"}
     return {**scrubbed, "mcp": mcp_rest}
+
+
+def _tool_schemas(interaction: dict[str, Any]) -> dict[str, str] | None:
+    if interaction["kind"] not in ("mcp.http", "mcp.stdio"):
+        return None
+    request = interaction["request"].get("mcp")
+    response = interaction["response"].get("mcp")
+    if not isinstance(request, dict) or request.get("method") != "tools/list" or not isinstance(response, dict):
+        return None
+    result = scrub_value(response.get("result"))
+    if not isinstance(result, dict) or not isinstance(result.get("tools"), list):
+        return None
+    schemas = {}
+    for tool in result["tools"]:
+        if not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or tool["name"] in schemas:
+            return None
+        schemas[tool["name"]] = canonical_json(tool.get("inputSchema"))
+    return schemas
+
+
+def _display_tool_name(name: str) -> str:
+    text = json.dumps(name, ensure_ascii=False)[1:-1]
+    return "".join(
+        f"\\u{ord(char):04x}" if 0x7F <= ord(char) <= 0x9F or char in "\u2028\u2029" else char
+        for char in text
+    )
+
+
+def _summarize_tools(before: dict[str, Any], after: dict[str, Any]) -> str | None:
+    left, right = _tool_schemas(before), _tool_schemas(after)
+    if left is None or right is None:
+        return None
+    groups = [
+        ("added", right.keys() - left.keys()),
+        ("removed", left.keys() - right.keys()),
+        ("inputSchema changed", {name for name in left.keys() & right.keys() if left[name] != right[name]}),
+    ]
+    changes = []
+    for label, names in groups:
+        if names:
+            ordered = sorted(names, key=lambda name: name.encode("utf-16-be"))
+            changes.append(label + ": " + ", ".join(map(_display_tool_name, ordered)))
+    return "Tools " + "; ".join(changes) if changes else None
 
 
 def _compare_pair(
@@ -58,6 +101,7 @@ def _compare_pair(
             },
         )
 
+    tool_summary = _summarize_tools(expected, actual) if response_diffs else None
     status = "drifted" if (fp_mismatch or combined_diffs) else "match"
     return {
         "seq": seq,
@@ -69,6 +113,7 @@ def _compare_pair(
         "expectedTarget": expected_env["target"],
         "actualTarget": actual_env["target"],
         "diffs": combined_diffs,
+        **({"toolSummary": tool_summary} if tool_summary else {}),
     }
 
 
@@ -224,6 +269,8 @@ def format_cassette_diff_pretty(report: dict[str, Any]) -> str:
         lines.append(
             f"  #{entry['seq']} [{entry['status'].upper()}] {kind} -> {target}"
         )
+        if entry.get("toolSummary"):
+            lines.append("    " + entry["toolSummary"])
         exp_fp = entry.get("expectedFingerprint")
         act_fp = entry.get("actualFingerprint")
         if exp_fp and act_fp and exp_fp != act_fp:
@@ -267,6 +314,10 @@ def format_cassette_diff_markdown(report: dict[str, Any]) -> str:
     for entry in changed_entries:
         kind = entry.get("actualKind") or entry.get("expectedKind") or "unknown"
         target = entry.get("actualTarget") or entry.get("expectedTarget") or ""
+        if entry.get("toolSummary"):
+            lines.append(
+                f"| {entry['seq']} | {entry['status'].upper()} | {_escape_markdown_cell(kind)} | {_escape_markdown_cell(target)} | {_escape_markdown_cell(entry['toolSummary'])} | | |"
+            )
         for diff in entry["diffs"]:
             lines.append(
                 f"| {entry['seq']} | {entry['status'].upper()} | {_escape_markdown_cell(kind)} | {_escape_markdown_cell(target)} | {_escape_markdown_cell(diff['path'])} | {_escape_markdown_cell(_summarize_value(diff['expected'], 96))} | {_escape_markdown_cell(_summarize_value(diff['actual'], 96))} |"

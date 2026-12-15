@@ -380,3 +380,41 @@ it("scrubs metadata and targets for every diff status and format", () => {
     }
   }
 });
+
+it.each(["mcp.stdio", "mcp.http"] as const)("summarizes %s tools/list changes across runtimes", (kind) => {
+  const cassette = (tools: unknown[]) => makeCassette("tools", [makeInteraction(0, {
+    kind,
+    provider: "mcp-demo",
+    request: { target: "tools/list", mcp: {
+      jsonrpc: "2.0", method: "tools/list", transport: kind === "mcp.http" ? "streamable-http" : "stdio",
+    } },
+    response: { mcp: { jsonrpc: "2.0", result: { tools } } },
+  })]);
+  const base = cassette([{ name: "old" }, { name: "edit", inputSchema: { type: "object" } },
+    { name: "stable", inputSchema: { type: "object", properties: {} } }]);
+  const actual = cassette([{ name: "stable", inputSchema: { properties: {}, type: "object" } },
+    { name: "new" }, { name: "Zebra" }, { name: "\ue000" }, { name: "\u{10000}" },
+    { name: "safe\nline\u001b\u0085" }, { name: "edit", inputSchema: { type: "string" } }]);
+  const report = diffCassettes(base, actual);
+  for (const fmt of ["pretty", "markdown"] as const) {
+    const output = formatCassetteDiff(report, fmt);
+    expect(output).not.toContain("safe\nline");
+    expect(output).toContain("\u{10000}, \ue000; removed: old; inputSchema changed: edit");
+  }
+  expect(report.entries[0]?.toolSummary).toContain("safe\\nline\\u001b\\u0085");
+  expect(diffCassettes(base, actual, { ignoreResponse: true }).hasDrift).toBe(false);
+  const py = findPython();
+  if (py) {
+    const dir = makeTempDir();
+    const paths = [base, actual].map((data, i) => {
+      const path = join(dir, i + ".json");
+      writeFileSync(path, JSON.stringify(data));
+      return path;
+    });
+    const result = spawnSync(py, ["-m", "evalvcr", "diff", ...paths, "--json"], {
+      encoding: "utf8", env: { ...process.env, PYTHONPATH: pySrcPath },
+    });
+    expect(result.status, result.stderr).toBe(1);
+    expect(JSON.parse(result.stdout)).toEqual(report);
+  }
+});

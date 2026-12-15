@@ -2,7 +2,7 @@
 // language: TypeScript | runtime: Node >= 20 (ESM) | deterministic Cassette v1 diff & formatters
 
 import { diffValues } from "./cassette.js";
-import { buildFingerprintEnvelope } from "./schemas.js";
+import { buildFingerprintEnvelope, canonicalJson } from "./schemas.js";
 import { scrubText, scrubValue } from "./scrub.js";
 import type {
   CassetteInteractionResponseV1,
@@ -30,6 +30,7 @@ export interface CassetteDiffEntry {
   expectedTarget?: string;
   actualTarget?: string;
   diffs: CassetteDiffField[];
+  toolSummary?: string;
 }
 
 export interface CassetteDiffSummary {
@@ -85,6 +86,48 @@ function normalizeDiffItems(items: DriftDiffItem[]): CassetteDiffField[] {
   }));
 }
 
+function toolSchemas(interaction: CassetteInteractionV1): Map<string, string> | undefined {
+  if (
+    (interaction.kind !== "mcp.http" && interaction.kind !== "mcp.stdio") ||
+    interaction.request.mcp?.method !== "tools/list"
+  ) return;
+  const result = scrubValue(interaction.response.mcp?.result);
+  if (!result || typeof result !== "object" || !("tools" in result) || !Array.isArray(result.tools)) return;
+  const schemas = new Map<string, string>();
+  for (const tool of result.tools) {
+    if (!tool || typeof tool.name !== "string" || schemas.has(tool.name)) return;
+    schemas.set(tool.name, canonicalJson(tool.inputSchema ?? null));
+  }
+  return schemas;
+}
+
+function displayToolName(name: string): string {
+  // JSON escapes C0 controls. Also escape C1 controls and Unicode line separators.
+  return JSON.stringify(name).slice(1, -1).replace(
+    /[\u007f-\u009f\u2028\u2029]/gu,
+    char => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0")
+  );
+}
+
+function summarizeTools(before: CassetteInteractionV1, after: CassetteInteractionV1): string | undefined {
+  const left = toolSchemas(before);
+  const right = toolSchemas(after);
+  if (!left || !right) return;
+  const groups: [string, string[]][] = [
+    ["added", [...right.keys()].filter(name => !left.has(name))],
+    ["removed", [...left.keys()].filter(name => !right.has(name))],
+    ["inputSchema changed", [...left.keys()].filter(name => right.has(name) && left.get(name) !== right.get(name))],
+  ];
+  // Use the same ordinal order as Python for MCP names, independent of host locale.
+  const compareNames = (a: string, b: string) => {
+    if (a === b) return 0;
+    return a < b ? -1 : 1;
+  };
+  const changes = groups.filter(([, names]) => names.length)
+    .map(([label, names]) => label + ": " + names.sort(compareNames).map(displayToolName).join(", "));
+  if (changes.length) return "Tools " + changes.join("; ");
+}
+
 function comparePair(
   seq: number,
   expected: CassetteInteractionV1,
@@ -123,6 +166,7 @@ function comparePair(
     });
   }
 
+  const toolSummary = responseDiffs.length ? summarizeTools(expected, actual) : undefined;
   const status: CassetteDiffStatus =
     fingerprintMismatch || combinedDiffs.length > 0 ? "drifted" : "match";
 
@@ -136,6 +180,7 @@ function comparePair(
     expectedTarget: expectedEnv.target as string,
     actualTarget: actualEnv.target as string,
     diffs: combinedDiffs,
+    ...(toolSummary ? { toolSummary } : {}),
   };
 }
 
@@ -289,6 +334,7 @@ export function formatCassetteDiffPretty(report: CassetteDiffReport): string {
       continue;
     }
     lines.push(`  ${formatEntryHeader(entry)}`);
+    if (entry.toolSummary) lines.push(`    ${entry.toolSummary}`);
     if (
       entry.expectedFingerprint &&
       entry.actualFingerprint &&
@@ -338,6 +384,9 @@ export function formatCassetteDiffMarkdown(report: CassetteDiffReport): string {
   for (const entry of changedEntries) {
     const kind = entry.actualKind ?? entry.expectedKind ?? "unknown";
     const target = entry.actualTarget ?? entry.expectedTarget ?? "";
+    if (entry.toolSummary) {
+      lines.push(`| ${entry.seq} | ${entry.status.toUpperCase()} | ${escapeMarkdownCell(kind)} | ${escapeMarkdownCell(target)} | ${escapeMarkdownCell(entry.toolSummary)} | | |`);
+    }
     for (const diff of entry.diffs) {
       lines.push(
         `| ${entry.seq} | ${entry.status.toUpperCase()} | ${escapeMarkdownCell(kind)} | ${escapeMarkdownCell(target)} | ${escapeMarkdownCell(diff.path)} | ${escapeMarkdownCell(summarizeValue(diff.expected, 96))} | ${escapeMarkdownCell(summarizeValue(diff.actual, 96))} |`

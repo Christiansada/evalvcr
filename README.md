@@ -217,6 +217,8 @@ evalvcr scrub <path...> --check [--format pretty|json] [--json]
 evalvcr export <report.json> --format <sarif|markdown|json|junit> [--json] [--output <file>]
 evalvcr --version
 ```
+For MCP `tools/list` comparisons, `evalvcr diff` summarizes added and removed names and changes to `inputSchema`. Pretty and Markdown views show the summary alongside field differences. JSON v1 entries include an optional `toolSummary` string only when a change is detected. The summary is omitted with `--ignore-response` or when tool names are ambiguous.
+
 
 Run via the official multi-arch (`linux/amd64`, `linux/arm64`) non-root container image on [Docker Hub](https://hub.docker.com/r/evalvcr/evalvcr) (also mirrored publicly on [GHCR](https://github.com/evalvcr/evalvcr/pkgs/container/evalvcr)):
 

@@ -9,6 +9,7 @@ import type {
 import {
   cloneReplayValue,
   collectAsyncChunks,
+  getInterceptedOrFailClosed,
   getRecordedStreamChunks,
   isAsyncIterable,
   parseToolArgsJson,
@@ -411,16 +412,30 @@ export function wrapAnthropic<T extends AnthropicClientLike>(
           };
         };
       }
-      const value = Reflect.get(targetObj, prop, receiver);
-      return typeof value === "function" ? value.bind(targetObj) : value;
+      return getInterceptedOrFailClosed(
+        targetObj,
+        prop,
+        receiver,
+        vcr.mode,
+        "wrapAnthropic",
+        "messages",
+        "messages.create()"
+      );
     },
   });
 
   return new Proxy(client, {
     get(targetObj, prop, receiver) {
       if (prop === "messages") return wrappedMessages;
-      const value = Reflect.get(targetObj, prop, receiver);
-      return typeof value === "function" ? value.bind(targetObj) : value;
+      return getInterceptedOrFailClosed(
+        targetObj,
+        prop,
+        receiver,
+        vcr.mode,
+        "wrapAnthropic",
+        "client",
+        "messages.create()"
+      );
     },
   });
 }
@@ -481,8 +496,15 @@ export function wrapClaudeAgent<T extends ClaudeAgentRunnerLike>(
           }
         };
       }
-      const value = Reflect.get(targetObj, prop, receiver);
-      return typeof value === "function" ? value.bind(targetObj) : value;
+      return getInterceptedOrFailClosed(
+        targetObj,
+        prop,
+        receiver,
+        vcr.mode,
+        "wrapClaudeAgent",
+        "runner",
+        "query()"
+      );
     },
   });
 }

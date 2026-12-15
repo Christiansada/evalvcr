@@ -69,17 +69,10 @@ function sarifSecuritySeverity(severity: FindingSeverity): string {
   return "2.0";
 }
 
+import { sha256Hex as sha256SyncHex } from "./sha256";
+
 function stableRuleText(ruleId: string): string {
   return `evalvcr: ${ruleId.replace(/^evalvcr\//, "")}`;
-}
-
-function fnv1a32Hex(text: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i += 1) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0").repeat(4).slice(0, 32);
 }
 
 export function reportToSarif(report: ReportV1, toolVersion = "0.3.0") {
@@ -109,7 +102,12 @@ export function reportToSarif(report: ReportV1, toolVersion = "0.3.0") {
         id: ruleId,
         name: ruleId,
         shortDescription: { text: stableRuleText(ruleId) },
-        help: { text: String(finding.remediation || "Review finding details and fix.") },
+        help: {
+          text:
+            typeof finding.remediation === "string" && finding.remediation.trim().length > 0
+              ? finding.remediation
+              : stableRuleText(ruleId),
+        },
         defaultConfiguration: { level },
         properties: {
           tags: ["security"],
@@ -149,7 +147,7 @@ export function reportToSarif(report: ReportV1, toolVersion = "0.3.0") {
           return {
             ruleId,
             level: mapSeverityToSarifLevel(finding.severity),
-            message: { text: textParts.join(" — ") },
+            message: { text: textParts.join(" | ") },
             locations: [
               {
                 physicalLocation: {
@@ -159,9 +157,9 @@ export function reportToSarif(report: ReportV1, toolVersion = "0.3.0") {
               },
             ],
             partialFingerprints: {
-              primaryLocationLineHash: fnv1a32Hex(
+              primaryLocationLineHash: sha256SyncHex(
                 `${ruleId}\0${uri}\0${finding.suite || ""}\0${finding.caseName || ""}\0${message}`
-              ),
+              ).slice(0, 32),
             },
             ...(finding.suite || finding.caseName
               ? {
@@ -381,7 +379,7 @@ export function escapeCsvField(
   }
   let str = String(value);
   // Mitigate CSV/spreadsheet formula injection (CWE-1236) on string fields.
-  if (typeof value === "string" && /^[\t\r]*[=+\-@]/.test(str)) {
+  if (typeof value === "string" && /^[\s\x00-\x1f]*[=+\-@]/.test(str)) {
     str = `'${str}`;
   }
   if (/[",\r\n]/.test(str)) {
@@ -2939,6 +2937,8 @@ export function mountPlayground(root: HTMLElement): void {
       compareDrop.addEventListener("drop", (e) => {
         e.preventDefault();
         e.stopPropagation();
+        dragDepth = 0;
+        toggleDragOverlay(false);
         compareDrop.classList.remove("dragover");
         const file = e.dataTransfer?.files?.[0];
         if (file) loadCompareFile(file);

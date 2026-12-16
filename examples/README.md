@@ -115,3 +115,12 @@ python -B examples/python-async-httpx/stream_chat.py
 python -B -m unittest examples/python-async-httpx/test_stream_chat.py -v
 python -B -m evalvcr scrub examples/python-async-httpx/cassettes --check
 ```
+
+## 10. Google Gemini offline VCR recipe
+
+[`examples/google-gemini`](google-gemini/README.md) records one Google Gemini `POST /v1beta/models/{model}:generateContent` `functionCall` turn through `createVCRFetch` (`x-goog-api-key` header redacted to `[REDACTED:SECRET]`, no `@google/genai` dependency) and replays it with no Gemini credentials and no network:
+
+```bash
+pnpm build
+node packages/core/dist/cli.js run examples/google-gemini --mode strict --cassette-dir examples/google-gemini/cassettes --no-persist
+```
